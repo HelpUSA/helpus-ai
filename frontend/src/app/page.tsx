@@ -102,6 +102,7 @@ export default function HelpUSGeminiApp() {
   const [searchQuery, setSearchQuery] = useState('')
   const [activeModel, setActiveModel] = useState(MODEL_OPTIONS[0])
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
+  const [headerModelDropdownOpen, setHeaderModelDropdownOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [aboutModalOpen, setAboutModalOpen] = useState(false)
@@ -227,6 +228,7 @@ export default function HelpUSGeminiApp() {
         setMemoriesModalOpen(false)
         setIsNovoProjetoOpen(false)
         setModelDropdownOpen(false)
+        setHeaderModelDropdownOpen(false)
         setAccountMenuOpen(false)
       }
     }
@@ -234,6 +236,7 @@ export default function HelpUSGeminiApp() {
       const target = e.target as HTMLElement | null
       if (!target?.closest('[data-popover-root]')) {
         setModelDropdownOpen(false)
+        setHeaderModelDropdownOpen(false)
         setAccountMenuOpen(false)
       }
     }
@@ -776,11 +779,8 @@ export default function HelpUSGeminiApp() {
     }
   }
 
-  // Upload de Arquivos e Imagens
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
+  // Processa arquivo ou imagem (input, colar Ctrl+V ou arrastar)
+  const processarArquivoAnexo = (file: File) => {
     const isImage = file.type.startsWith('image/')
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
     const isTextDoc = /\.(txt|md|csv|json|js|ts|py|sql|html|css|log|env|xml|yaml|yml)$/i.test(file.name)
@@ -791,7 +791,7 @@ export default function HelpUSGeminiApp() {
         const result = event.target?.result as string
         if (result) {
           setAttachedFile({
-            name: file.name,
+            name: file.name || `imagem_${Date.now()}.png`,
             size: file.size,
             type: file.type,
             isImage: true,
@@ -803,58 +803,120 @@ export default function HelpUSGeminiApp() {
         }
       }
       reader.readAsDataURL(file)
-    } else if (isPdf) {
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        const result = event.target?.result as string
-        if (result) {
+      return
+    }
+    if (isPdf || isTextDoc) {
+      if (isPdf) {
+        const reader = new FileReader()
+        reader.onload = (event) => {
+          const result = event.target?.result as string
           setAttachedFile({
             name: file.name,
             size: file.size,
             type: 'application/pdf',
             isImage: false,
-            base64: result,
+            base64: result ? result.split(',')[1] || '' : '',
           })
-          setSelectedImage(null)
-          setSelectedImageBase64(result)
         }
-      }
-      reader.readAsDataURL(file)
-    } else if (isTextDoc) {
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        const text = event.target?.result as string
-        if (text) {
+        reader.readAsDataURL(file)
+      } else {
+        const reader = new FileReader()
+        reader.onload = (event) => {
+          const text = (event.target?.result as string) || ''
           setAttachedFile({
             name: file.name,
             size: file.size,
             type: file.type || 'text/plain',
             isImage: false,
-            textContent: text,
+            textContent: text.slice(0, 20000),
           })
-          setSelectedImage(null)
-          setSelectedImageBase64(null)
+        }
+        reader.readAsText(file)
+      }
+      return
+    }
+    setAttachedFile({
+      name: file.name,
+      size: file.size,
+      type: file.type || 'application/octet-stream',
+      isImage: false,
+    })
+  }
+
+  // Upload de Arquivos e Imagens
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    processarArquivoAnexo(file)
+    e.target.value = ''
+  }
+
+  // Colar imagem diretamente (Ctrl+V)
+  const handlePasteFile = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items
+    if (!items) return
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const file = items[i].getAsFile()
+        if (file) {
+          e.preventDefault()
+          processarArquivoAnexo(file)
+          break
         }
       }
-      reader.readAsText(file)
-    } else {
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        const result = event.target?.result as string
-        setAttachedFile({
-          name: file.name,
-          size: file.size,
-          type: file.type || 'application/octet-stream',
-          isImage: false,
-          base64: result ? result.split(',')[1] : '',
-        })
-        setSelectedImage(null)
-        setSelectedImageBase64(null)
-      }
-      reader.readAsDataURL(file)
     }
+  }
 
-    e.target.value = ''
+  // Parar geração em streaming
+  const pararGeracao = () => {
+    abortControllerRef.current?.abort()
+    setLoading(false)
+  }
+
+  // Regenerar última resposta
+  const regenerarUltimaResposta = () => {
+    if (loading || messages.length === 0) return
+    const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user')
+    if (lastUserIdx === -1) return
+    const realIdx = messages.length - 1 - lastUserIdx
+    const lastUserMsg = messages[realIdx]
+    setMessages((prev) => prev.slice(0, realIdx))
+    enviarMensagem(lastUserMsg.content)
+  }
+
+  // Excluir projeto customizado
+  const excluirProjeto = async (pid: string, e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (pid === 'general') return
+    setProjetos((prev) => {
+      const atualizados = prev.filter((p) => p.project_id !== pid)
+      try {
+        window.localStorage.setItem('helpus_projetos_locais', JSON.stringify(atualizados))
+      } catch {}
+      return atualizados
+    })
+    if (selectedProjectId === pid) setSelectedProjectId('all')
+    try {
+      await fetch(`${apiUrl}/projetos/${pid}`, {
+        method: 'DELETE',
+        headers: googleToken ? { Authorization: `Bearer ${googleToken}` } : {},
+      })
+    } catch {}
+  }
+
+  // Exportar conversa em Markdown
+  const exportarConversaMarkdown = () => {
+    if (messages.length === 0) return
+    const md = messages
+      .map((m) => `### ${m.role === 'user' ? 'Você' : 'HelpUS'}\n\n${m.content}`)
+      .join('\n\n---\n\n')
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `helpus-chat-${(sessionId || 'conversa').slice(0, 8)}.md`
+    a.click()
+    URL.revokeObjectURL(url)
   }
 
   // Copiar texto da resposta
@@ -1042,20 +1104,31 @@ export default function HelpUSGeminiApp() {
                     Todos
                   </button>
                   {projetos.map((proj) => (
-                    <button
-                      key={proj.project_id}
-                      type="button"
-                      onClick={() => setSelectedProjectId(proj.project_id)}
-                      className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition ${
-                        selectedProjectId === proj.project_id
-                          ? 'bg-[#004a77] text-white font-medium'
-                          : 'bg-[#131314] text-[#8e918f] hover:bg-[#282a2c] hover:text-white'
-                      }`}
-                      title={proj.descricao || proj.nome}
-                    >
-                      <span>📁</span>
-                      <span className="max-w-[85px] truncate">{proj.nome}</span>
-                    </button>
+                    <div key={proj.project_id} className="group relative flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProjectId(proj.project_id)}
+                        className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition ${
+                          selectedProjectId === proj.project_id
+                            ? 'bg-[#004a77] text-white font-medium'
+                            : 'bg-[#131314] text-[#8e918f] hover:bg-[#282a2c] hover:text-white'
+                        }`}
+                        title={proj.descricao || proj.nome}
+                      >
+                        <span>📁</span>
+                        <span className="max-w-[85px] truncate">{proj.nome}</span>
+                      </button>
+                      {proj.project_id !== 'general' && (
+                        <button
+                          type="button"
+                          onClick={(e) => excluirProjeto(proj.project_id, e)}
+                          className="hidden group-hover:flex -ml-1 h-4 w-4 items-center justify-center rounded-full bg-[#282a2c] text-[10px] text-[#8e918f] hover:text-rose-400"
+                          title="Excluir projeto"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -1293,7 +1366,7 @@ export default function HelpUSGeminiApp() {
 
           {/* Header Superior Estilo Gemini */}
           <header className="relative z-30 flex h-16 shrink-0 items-center justify-between px-4 sm:px-6">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 sm:gap-3">
               {!sidebarOpen && (
                 <div className="flex items-center gap-2">
                   <button
@@ -1313,6 +1386,55 @@ export default function HelpUSGeminiApp() {
                     <span className="text-base font-semibold text-white">HelpUS</span>
                   </div>
                 </div>
+              )}
+
+              {/* Seletor de Modelo Global Estilo ChatGPT no Header */}
+              <div className="relative" data-popover-root>
+                <button
+                  type="button"
+                  onClick={() => setHeaderModelDropdownOpen((prev) => !prev)}
+                  className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm font-medium text-[#c4c7c5] hover:bg-[#282a2c] hover:text-white transition whitespace-nowrap"
+                  title="Alterar modelo de IA"
+                >
+                  <span>HelpUS · {activeModel.name}</span>
+                  <span className="text-[10px] text-[#8e918f]">▾</span>
+                </button>
+                {headerModelDropdownOpen && (
+                  <div className="absolute left-0 top-10 z-50 w-56 rounded-2xl border border-[#2d2e30] bg-[#1e1f20] p-1.5 shadow-2xl">
+                    {MODEL_OPTIONS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveModel(m)
+                          setHeaderModelDropdownOpen(false)
+                          try {
+                            window.localStorage.setItem('helpus_active_model', m.id)
+                          } catch {}
+                        }}
+                        className={`flex w-full flex-col rounded-xl px-3 py-2 text-left text-xs transition ${
+                          activeModel.id === m.id
+                            ? 'bg-[#004a77] text-white'
+                            : 'text-[#c4c7c5] hover:bg-[#282a2c] hover:text-white'
+                        }`}
+                      >
+                        <span className="font-semibold">{m.name}</span>
+                        <span className="text-[10px] opacity-75">{m.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={exportarConversaMarkdown}
+                  className="hidden sm:inline-flex items-center gap-1 rounded-full bg-white/5 px-2.5 py-1 text-[11px] text-[#c4c7c5] hover:bg-white/10 hover:text-white transition"
+                  title="Exportar conversa em Markdown (.md)"
+                >
+                  ⬇ Exportar
+                </button>
               )}
             </div>
 
@@ -1431,13 +1553,14 @@ export default function HelpUSGeminiApp() {
                       ref={inputRef}
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
+                      onPaste={handlePasteFile}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
                           e.preventDefault()
                           enviarMensagem()
                         }
                       }}
-                      placeholder="Peça ao HelpUS"
+                      placeholder="Peça ao HelpUS (cole prints com Ctrl+V ou anexe arquivos)"
                       rows={1}
                       className="w-full resize-none bg-transparent px-3 py-2 text-sm sm:text-base text-[#e3e3e3] placeholder-[#8e918f] outline-none"
                     />
@@ -1615,6 +1738,16 @@ export default function HelpUSGeminiApp() {
                             >
                               <span>🔊 Ouvir</span>
                             </button>
+                            {idx === messages.length - 1 && !loading && (
+                              <button
+                                type="button"
+                                onClick={regenerarUltimaResposta}
+                                className="flex items-center gap-1 rounded-full p-1.5 text-xs hover:bg-[#282a2c] hover:text-white transition"
+                                title="Regenerar resposta"
+                              >
+                                <span>↻ Regenerar</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1677,13 +1810,14 @@ export default function HelpUSGeminiApp() {
                     ref={inputRef}
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
+                    onPaste={handlePasteFile}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault()
                         enviarMensagem()
                       }
                     }}
-                    placeholder="Peça ao HelpUS"
+                    placeholder="Peça ao HelpUS (cole prints com Ctrl+V ou anexe arquivos)"
                     rows={1}
                     className="w-full resize-none bg-transparent px-3 py-1 text-sm sm:text-base text-[#e3e3e3] placeholder-[#8e918f] outline-none"
                   />
@@ -1721,14 +1855,26 @@ export default function HelpUSGeminiApp() {
                       >
                         🎙️
                       </button>
-                      {(input.trim() || selectedImageBase64 || attachedFile) && (
+                      {loading ? (
                         <button
                           type="button"
-                          onClick={() => enviarMensagem()}
-                          className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-zinc-950 font-bold hover:bg-[#e3e3e3]"
+                          onClick={pararGeracao}
+                          className="flex h-8 w-8 items-center justify-center rounded-full bg-rose-600 text-white font-bold hover:bg-rose-500 transition"
+                          title="Parar geração"
                         >
-                          ↑
+                          ■
                         </button>
+                      ) : (
+                        (input.trim() || selectedImageBase64 || attachedFile) && (
+                          <button
+                            type="button"
+                            onClick={() => enviarMensagem()}
+                            className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-zinc-950 font-bold hover:bg-[#e3e3e3]"
+                            title="Enviar"
+                          >
+                            ↑
+                          </button>
+                        )
                       )}
                     </div>
                   </div>

@@ -424,6 +424,104 @@ class BancoDados:
             print(f"[WARN] Erro ao criar projeto: {e}")
             return fallback
 
+    async def obter_projeto(self, project_id: str) -> Optional[Dict]:
+        if not project_id or project_id == "general":
+            return None
+        if not await self._garantir_pool():
+            return None
+        try:
+            async with self.pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT project_id, nome, descricao, instrucoes, created_at FROM projetos WHERE project_id = %s LIMIT 1",
+                        (project_id,)
+                    )
+                    r = await cur.fetchone()
+                    if not r:
+                        return None
+                    return {
+                        "project_id": r[0],
+                        "nome": r[1],
+                        "descricao": r[2] or "",
+                        "instrucoes": r[3] or "",
+                        "created_at": r[4].isoformat() if r[4] else None,
+                    }
+        except Exception as e:
+            print(f"[WARN] Erro ao obter projeto: {e}")
+            return None
+
+    async def atualizar_projeto(
+        self,
+        project_id: str,
+        nome: Optional[str] = None,
+        descricao: Optional[str] = None,
+        instrucoes: Optional[str] = None,
+        user_email: Optional[str] = None,
+    ) -> Optional[Dict]:
+        if not project_id or project_id == "general":
+            return None
+        if not await self._garantir_pool():
+            return None
+        try:
+            atual = await self.obter_projeto(project_id)
+            if not atual:
+                return None
+            async with self.pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        """
+                        UPDATE projetos
+                        SET nome = %s, descricao = %s, instrucoes = %s, updated_at = CURRENT_TIMESTAMP
+                        WHERE project_id = %s
+                        RETURNING project_id, nome, descricao, instrucoes, created_at
+                        """,
+                        (
+                            nome if nome is not None else atual["nome"],
+                            descricao if descricao is not None else atual["descricao"],
+                            instrucoes if instrucoes is not None else atual["instrucoes"],
+                            project_id,
+                        )
+                    )
+                    r = await cur.fetchone()
+                    await conn.commit()
+                    if not r:
+                        return None
+                    return {
+                        "project_id": r[0],
+                        "nome": r[1],
+                        "descricao": r[2] or "",
+                        "instrucoes": r[3] or "",
+                        "created_at": r[4].isoformat() if r[4] else None,
+                    }
+        except Exception as e:
+            print(f"[WARN] Erro ao atualizar projeto: {e}")
+            return None
+
+    async def excluir_projeto(self, project_id: str, user_email: Optional[str] = None):
+        if not project_id or project_id == "general":
+            return
+        if not await self._garantir_pool():
+            return
+        try:
+            async with self.pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    if user_email:
+                        email_norm = user_email.strip().lower()
+                        await cur.execute(
+                            "UPDATE conversas SET project_id = 'general' WHERE project_id = %s AND (LOWER(user_email) = %s OR user_email IS NULL)",
+                            (project_id, email_norm)
+                        )
+                        await cur.execute(
+                            "DELETE FROM projetos WHERE project_id = %s AND (LOWER(user_email) = %s OR user_email IS NULL)",
+                            (project_id, email_norm)
+                        )
+                    else:
+                        await cur.execute("UPDATE conversas SET project_id = 'general' WHERE project_id = %s", (project_id,))
+                        await cur.execute("DELETE FROM projetos WHERE project_id = %s", (project_id,))
+                    await conn.commit()
+        except Exception as e:
+            print(f"[WARN] Erro ao excluir projeto: {e}")
+
     async def apagar_conversa(self, session_id: str, user_email: Optional[str] = None):
         if not await self._garantir_pool():
             return

@@ -456,15 +456,21 @@ async def chat(request: MensagemRequest, usuario = Depends(obter_usuario_google)
         except:
             pass
 
-        # Memoria ativa do projeto
+        # Memoria ativa do projeto + instrucoes do projeto
         contexto_memorias = ""
         try:
+            if project_id and project_id != "general":
+                proj_info = await banco.obter_projeto(project_id)
+                if proj_info and (proj_info.get("descricao") or proj_info.get("instrucoes")):
+                    contexto_memorias += f"[INSTRUCOES DO PROJETO '{proj_info.get('nome', project_id)}']:\n{proj_info.get('descricao', '')}\n{proj_info.get('instrucoes', '')}\n\n"
             memorias_ativas = await banco.listar_memorias_projeto(
                 project_id=project_id,
                 include_disabled=False,
                 limite=12,
             )
-            contexto_memorias = construir_contexto_memorias(memorias_ativas)
+            mem_txt = construir_contexto_memorias(memorias_ativas)
+            if mem_txt:
+                contexto_memorias += mem_txt
         except:
             contexto_memorias = ""
 
@@ -683,13 +689,14 @@ async def chat_stream(request: MensagemRequest, usuario = Depends(obter_usuario_
                 role="user",
                 content=request.mensagem,
                 user_email=user_email,
+                title=request.mensagem[:80],
                 project_id=project_id,
             )
         except Exception as e:
             if DEBUG:
                 print(f"[WARN] Erro ao salvar mensagem do usuario em stream: {e}")
 
-    # Carrega histórico recente e memórias do projeto para contexto conversacional
+    # Carrega histórico recente, instrucoes e memórias do projeto para contexto conversacional
     historico_recente = []
     contexto_memorias = ""
     contexto_busca = ""
@@ -699,12 +706,18 @@ async def chat_stream(request: MensagemRequest, usuario = Depends(obter_usuario_
         except:
             pass
         try:
+            if project_id and project_id != "general":
+                proj_info = await banco.obter_projeto(project_id)
+                if proj_info and (proj_info.get("descricao") or proj_info.get("instrucoes")):
+                    contexto_memorias += f"[INSTRUCOES DO PROJETO '{proj_info.get('nome', project_id)}']:\n{proj_info.get('descricao', '')}\n{proj_info.get('instrucoes', '')}\n\n"
             memorias_ativas = await banco.listar_memorias_projeto(
                 project_id=project_id,
                 include_disabled=False,
                 limite=12,
             )
-            contexto_memorias = construir_contexto_memorias(memorias_ativas)
+            mem_txt = construir_contexto_memorias(memorias_ativas)
+            if mem_txt:
+                contexto_memorias += mem_txt
         except:
             contexto_memorias = ""
 
@@ -1005,6 +1018,44 @@ async def criar_projeto(request: CriarProjetoRequest, usuario = Depends(obter_us
             user_email=email,
         )
         return {"projeto": projeto}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class AtualizarProjetoRequest(BaseModel):
+    nome: Optional[str] = None
+    descricao: Optional[str] = None
+    instrucoes: Optional[str] = None
+
+
+@app.patch("/projetos/{project_id}")
+async def atualizar_projeto(project_id: str, request: AtualizarProjetoRequest, usuario = Depends(obter_usuario_google)):
+    """Atualiza nome, descricao ou instrucoes de um projeto"""
+    try:
+        email = usuario["email"] if usuario else None
+        projeto = await banco.atualizar_projeto(
+            project_id=project_id,
+            nome=request.nome,
+            descricao=request.descricao,
+            instrucoes=request.instrucoes,
+            user_email=email,
+        )
+        if not projeto:
+            raise HTTPException(status_code=404, detail="Projeto nao encontrado.")
+        return {"projeto": projeto}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/projetos/{project_id}")
+async def excluir_projeto(project_id: str, usuario = Depends(obter_usuario_google)):
+    """Exclui um projeto e move suas conversas para Geral"""
+    try:
+        email = usuario["email"] if usuario else None
+        await banco.excluir_projeto(project_id=project_id, user_email=email)
+        return {"status": "excluido", "project_id": project_id}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
