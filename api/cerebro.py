@@ -48,9 +48,11 @@ def _build_gemini_parts(prompt: str, image_base64: str = None, image_mime_type: 
 def _resolve_gemini_model(model_override: str = None) -> str:
     allowed = {
         "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-2.5-pro",
-        "gemini-2.0-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-flash-latest",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
     }
     if model_override and model_override.strip() in allowed:
         return model_override.strip()
@@ -197,11 +199,24 @@ class CerebroIA:
                                 "maxOutputTokens": max_tokens,
                             },
                         }
-                        gem_url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_gemini_model}:generateContent?key={gemini_key}"
-                        async with httpx.AsyncClient(timeout=30.0) as client:
-                            resposta = await client.post(gem_url, json=gem_payload)
-                            resposta.raise_for_status()
-                            dados = resposta.json()
+                        modelos_tentativa = [target_gemini_model]
+                        if target_gemini_model != "gemini-2.5-flash-lite":
+                            modelos_tentativa.append("gemini-2.5-flash-lite")
+                        dados = None
+                        modelo_usado = target_gemini_model
+                        for cand_model in modelos_tentativa:
+                            try:
+                                gem_url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand_model}:generateContent?key={gemini_key}"
+                                async with httpx.AsyncClient(timeout=20.0) as client:
+                                    resposta = await client.post(gem_url, json=gem_payload)
+                                    resposta.raise_for_status()
+                                    dados = resposta.json()
+                                modelo_usado = cand_model
+                                break
+                            except Exception:
+                                continue
+                        if not dados:
+                            raise RuntimeError("Todos os modelos Gemini falharam")
                         cands = dados.get("candidates") or []
                         texto = ""
                         if cands:
@@ -211,7 +226,7 @@ class CerebroIA:
                             raise RuntimeError("Gemini retornou resposta vazia")
                         tokens = (dados.get("usageMetadata") or {}).get("candidatesTokenCount", 0)
                         self.last_provider_used = "gemini"
-                        self.nome_modelo = target_gemini_model
+                        self.nome_modelo = modelo_usado
                         self.last_fallback_reason = "_".join(f"{p}_failed" for p in falhas) or None
                         tempo = round(time.time() - inicio, 2)
                         return texto, int(tokens or 0), tempo
@@ -283,45 +298,49 @@ class CerebroIA:
 
         for provider in provider_order:
             if provider == "gemini" and gemini_key:
-                try:
-                    parts = _build_gemini_parts(prompt, image_base64=image_base64, image_mime_type=image_mime_type)
-                    gem_payload = {
-                        "contents": [{"role": "user", "parts": parts}],
-                        "generationConfig": {
-                            "temperature": MODEL_CONFIG["temperature"],
-                            "maxOutputTokens": max_tokens,
-                        },
-                    }
-                    gem_stream_url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_gemini_model}:streamGenerateContent?alt=sse&key={gemini_key}"
-                    yielded = False
-                    async with httpx.AsyncClient(timeout=30.0) as client:
-                        async with client.stream("POST", gem_stream_url, json=gem_payload) as response:
-                            response.raise_for_status()
-                            async for line in response.aiter_lines():
-                                if not line or not line.startswith("data: "):
-                                    continue
-                                data_str = line[6:].strip()
-                                if not data_str or data_str == "[DONE]":
-                                    continue
-                                try:
-                                    chunk_json = json.loads(data_str)
-                                    cands = chunk_json.get("candidates") or []
-                                    if cands:
-                                        part_list = (cands[0].get("content") or {}).get("parts") or []
-                                        delta = "".join(p.get("text", "") for p in part_list)
-                                        if delta:
-                                            yielded = True
-                                            yield delta
-                                except Exception:
-                                    pass
-                    if yielded:
-                        self.last_provider_used = "gemini"
-                        self.nome_modelo = target_gemini_model
-                        self.last_fallback_reason = None
-                        return
-                except Exception as e:
-                    if DEBUG:
-                        print(f"[WARN] Gemini streaming error: {e}")
+                parts = _build_gemini_parts(prompt, image_base64=image_base64, image_mime_type=image_mime_type)
+                gem_payload = {
+                    "contents": [{"role": "user", "parts": parts}],
+                    "generationConfig": {
+                        "temperature": MODEL_CONFIG["temperature"],
+                        "maxOutputTokens": max_tokens,
+                    },
+                }
+                modelos_stream = [target_gemini_model]
+                if target_gemini_model != "gemini-2.5-flash-lite":
+                    modelos_stream.append("gemini-2.5-flash-lite")
+                for cand_model in modelos_stream:
+                    try:
+                        gem_stream_url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand_model}:streamGenerateContent?alt=sse&key={gemini_key}"
+                        yielded = False
+                        async with httpx.AsyncClient(timeout=20.0) as client:
+                            async with client.stream("POST", gem_stream_url, json=gem_payload) as response:
+                                response.raise_for_status()
+                                async for line in response.aiter_lines():
+                                    if not line or not line.startswith("data: "):
+                                        continue
+                                    data_str = line[6:].strip()
+                                    if not data_str or data_str == "[DONE]":
+                                        continue
+                                    try:
+                                        chunk_json = json.loads(data_str)
+                                        cands = chunk_json.get("candidates") or []
+                                        if cands:
+                                            part_list = (cands[0].get("content") or {}).get("parts") or []
+                                            delta = "".join(p.get("text", "") for p in part_list)
+                                            if delta:
+                                                yielded = True
+                                                yield delta
+                                    except Exception:
+                                        pass
+                        if yielded:
+                            self.last_provider_used = "gemini"
+                            self.nome_modelo = cand_model
+                            self.last_fallback_reason = None
+                            return
+                    except Exception as e:
+                        if DEBUG:
+                            print(f"[WARN] Gemini streaming error ({cand_model}): {e}")
 
             if provider == "openai" and app_config.OPENAI_API_KEY:
                 try:

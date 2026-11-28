@@ -71,8 +71,8 @@ declare global {
 
 const MODEL_OPTIONS = [
   { id: 'gemini-2.5-flash-lite', name: 'Flash-Lite', desc: 'Rápido e eficiente' },
-  { id: 'gemini-2.5-flash', name: 'Flash', desc: 'Equilíbrio ideal de inteligência' },
-  { id: 'gemini-2.5-pro', name: 'Pro', desc: 'Raciocínio profundo e análise' },
+  { id: 'gemini-3.8-flash', name: 'Flash', desc: 'Equilíbrio ideal de inteligência' },
+  { id: 'gemini-4-hydrogen', name: 'Pro', desc: 'Raciocínio profundo e análise' },
 ]
 
 function decodeJwtProfile(token: string): GoogleProfile | null {
@@ -173,6 +173,15 @@ export default function HelpUSGeminiApp() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           setProjetos(parsed)
         }
+      }
+    } catch {}
+
+    // 1b. Restaura modelo selecionado no cache local
+    try {
+      const savedModelId = window.localStorage.getItem('helpus_active_model')
+      if (savedModelId) {
+        const found = MODEL_OPTIONS.find((m) => m.id === savedModelId)
+        if (found) setActiveModel(found)
       }
     } catch {}
 
@@ -1492,6 +1501,9 @@ export default function HelpUSGeminiApp() {
                                   onClick={() => {
                                     setActiveModel(m)
                                     setModelDropdownOpen(false)
+                                    try {
+                                      window.localStorage.setItem('helpus_active_model', m.id)
+                                    } catch {}
                                   }}
                                   className={`flex w-full flex-col rounded-xl px-3 py-2 text-left text-xs transition ${
                                     activeModel.id === m.id
