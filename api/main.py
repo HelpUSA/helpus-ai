@@ -888,6 +888,35 @@ async def atualizar_memoria(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+class LocalLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+@app.post("/auth/local-login")
+async def local_login(request: LocalLoginRequest):
+    """Login temporario com conta fixa para testes automatizados."""
+    import base64, json, time
+    expected_email = os.getenv("TEMP_LOGIN_EMAIL", "helpus.ecommerce@gmail.com").strip().lower()
+    expected_pass = os.getenv("TEMP_LOGIN_PASSWORD", "@dmLocal1993")
+    if request.email.strip().lower() != expected_email or request.password != expected_pass:
+        raise HTTPException(status_code=401, detail="Credenciais invalidas.")
+
+    header_b64 = base64.urlsafe_b64encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode()).decode().rstrip("=")
+    payload_obj = {
+        "iss": "https://accounts.google.com",
+        "sub": "temp-helpus-test-user",
+        "email": expected_email,
+        "name": "Help Us",
+        "picture": "",
+        "iat": int(time.time()),
+        "exp": int(time.time()) + 86400 * 7,
+    }
+    payload_b64 = base64.urlsafe_b64encode(json.dumps(payload_obj).encode()).decode().rstrip("=")
+    token = f"{header_b64}.{payload_b64}.temp_sig"
+    return {"token": token, "user": payload_obj}
+
+
 class RenomearConversaRequest(BaseModel):
     titulo: str
 

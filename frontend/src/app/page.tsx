@@ -106,6 +106,10 @@ export default function HelpUSGeminiApp() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [aboutModalOpen, setAboutModalOpen] = useState(false)
   const [loginModalOpen, setLoginModalOpen] = useState(false)
+  const [tempEmail, setTempEmail] = useState('')
+  const [tempPassword, setTempPassword] = useState('')
+  const [tempLoginError, setTempLoginError] = useState('')
+  const [tempLoginLoading, setTempLoginLoading] = useState(false)
   const [memoriesModalOpen, setMemoriesModalOpen] = useState(false)
   const [projectMemories, setProjectMemories] = useState<Array<{ id: number; title: string; content: string; enabled: boolean }>>([])
   const [newMemoryTitle, setNewMemoryTitle] = useState('')
@@ -2036,6 +2040,74 @@ export default function HelpUSGeminiApp() {
             <div className="mt-5 flex min-h-[44px] items-center justify-center">
               <div id="google-modal-signin-btn" />
             </div>
+
+            {/* Acesso temporário por e-mail e senha para testes */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                setTempLoginError('')
+                setTempLoginLoading(true)
+                try {
+                  const res = await fetch(`${apiUrl}/auth/local-login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: tempEmail.trim(), password: tempPassword }),
+                  })
+                  if (!res.ok) {
+                    setTempLoginError('E-mail ou senha inválidos.')
+                    return
+                  }
+                  const data = await res.json()
+                  const token = data.token || ''
+                  if (token) {
+                    const decoded = decodeJwtProfile(token)
+                    setGoogleToken(token)
+                    setProfile(decoded)
+                    setLoginModalOpen(false)
+                    setTempEmail('')
+                    setTempPassword('')
+                    window.localStorage.setItem('helpus_google_token', token)
+                    carregarConversas(token)
+                    carregarProjetos(token)
+                  }
+                } catch {
+                  setTempLoginError('Falha ao conectar ao servidor de login.')
+                } finally {
+                  setTempLoginLoading(false)
+                }
+              }}
+              className="mt-4 space-y-2.5 border-t border-white/10 pt-4 text-left"
+            >
+              <div className="text-[11px] font-medium text-[#8e918f] text-center">
+                Ou entre com conta de acesso temporário
+              </div>
+              <input
+                type="email"
+                required
+                placeholder="E-mail"
+                value={tempEmail}
+                onChange={(e) => setTempEmail(e.target.value)}
+                className="w-full rounded-xl border border-[#2d2e30] bg-[#131314] px-3 py-2 text-xs text-white placeholder-[#8e918f] outline-none focus:border-[#7fcfff]"
+              />
+              <input
+                type="password"
+                required
+                placeholder="Senha"
+                value={tempPassword}
+                onChange={(e) => setTempPassword(e.target.value)}
+                className="w-full rounded-xl border border-[#2d2e30] bg-[#131314] px-3 py-2 text-xs text-white placeholder-[#8e918f] outline-none focus:border-[#7fcfff]"
+              />
+              {tempLoginError && (
+                <div className="text-[11px] text-rose-400">{tempLoginError}</div>
+              )}
+              <button
+                type="submit"
+                disabled={tempLoginLoading || !tempEmail.trim() || !tempPassword}
+                className="w-full rounded-full bg-[#1a73e8] px-4 py-2 text-xs font-medium text-white hover:bg-[#1558b0] disabled:opacity-50 transition"
+              >
+                {tempLoginLoading ? 'Entrando...' : 'Entrar com E-mail'}
+              </button>
+            </form>
 
             <button
               type="button"
