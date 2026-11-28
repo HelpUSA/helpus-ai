@@ -1,7 +1,7 @@
 'use client'
 
 import Image from 'next/image'
-import { useRouter } from 'next/navigation'
+import { useParams, useRouter } from 'next/navigation'
 import Script from 'next/script'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -105,7 +105,21 @@ export default function HelpUSGeminiApp() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [aboutModalOpen, setAboutModalOpen] = useState(false)
+  const [loginModalOpen, setLoginModalOpen] = useState(false)
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
+  const params = useParams<{ sessionId?: string }>()
+  const routeSessionId = typeof params?.sessionId === 'string' ? params.sessionId : ''
+
+  const gerarUuidSessao = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0
+      const v = c === 'x' ? r : (r & 0x3) | 0x8
+      return v.toString(16)
+    })
+  }
 
   // Upload de arquivos e imagens (multimodal)
   const [attachedFile, setAttachedFile] = useState<AttachedFile | null>(null)
@@ -154,12 +168,12 @@ export default function HelpUSGeminiApp() {
       }
     } catch {}
 
-    // 2. Restaura sessão e mensagens ativas se houver (para F5 não deixar a tela em branco)
+    // 2. Restaura sessão da URL (/c/<id>) ou sessão ativa salva (para F5 não deixar a tela em branco)
     try {
-      const savedActiveSession = window.localStorage.getItem('helpus_active_session_id')
-      if (savedActiveSession) {
-        setSessionId(savedActiveSession)
-        const cachedMsgs = window.localStorage.getItem(`helpus_msgs_${savedActiveSession}`)
+      const targetSession = routeSessionId || window.localStorage.getItem('helpus_active_session_id') || ''
+      if (targetSession) {
+        setSessionId(targetSession)
+        const cachedMsgs = window.localStorage.getItem(`helpus_msgs_${targetSession}`)
         if (cachedMsgs) {
           const parsed = JSON.parse(cachedMsgs)
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -175,6 +189,9 @@ export default function HelpUSGeminiApp() {
       setProfile(decodeJwtProfile(savedToken))
       carregarConversas(savedToken)
       carregarProjetos(savedToken)
+      if (routeSessionId) {
+        abrirConversa(routeSessionId)
+      }
     } else {
       carregarProjetos()
       try {
@@ -182,7 +199,43 @@ export default function HelpUSGeminiApp() {
         if (loc) setConversas(JSON.parse(loc))
       } catch {}
     }
+  }, [routeSessionId])
+
+  // Fecha modais ao pressionar Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAboutModalOpen(false)
+        setLoginModalOpen(false)
+        setIsNovoProjetoOpen(false)
+        setModelDropdownOpen(false)
+        setAccountMenuOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+
+  // Renderiza botão oficial do Google dentro do modal visível quando aberto
+  useEffect(() => {
+    if (!loginModalOpen || typeof window === 'undefined' || !window.google?.accounts?.id || !googleClientId) return
+    const container = document.getElementById('google-modal-signin-btn')
+    if (!container) return
+    try {
+      inicializarGoogle()
+      container.innerHTML = ''
+      window.google.accounts.id.renderButton(container, {
+        theme: 'filled_blue',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'pill',
+        locale: 'pt-BR',
+        width: 280,
+      })
+    } catch (e) {
+      console.warn('[HelpUS Auth] Falha ao renderizar botão Google no modal:', e)
+    }
+  }, [loginModalOpen])
 
   // Salva mensagens da sessão ativa no cache local para resiliência a F5
   useEffect(() => {
@@ -213,41 +266,28 @@ export default function HelpUSGeminiApp() {
           const decoded = decodeJwtProfile(token)
           setGoogleToken(token)
           setProfile(decoded)
+          setLoginModalOpen(false)
           window.localStorage.setItem('helpus_google_token', token)
           carregarConversas(token)
+          carregarProjetos(token)
         },
         auto_select: false,
         cancel_on_tap_outside: true,
       })
-
-      // Renderiza botão oficial discreto no container escondido para servir de acionador nativo
-      const container = document.getElementById('google-native-signin-anchor')
-      if (container) {
-        container.innerHTML = ''
-        window.google.accounts.id.renderButton(container, {
-          theme: 'filled_blue',
-          size: 'large',
-          text: 'signin',
-          shape: 'pill',
-          locale: 'pt-BR',
-        })
-      }
     } catch (e) {
       console.warn('[HelpUS Auth] Falha na inicialização do Google GIS:', e)
     }
   }
 
-  // Disparo do login estilo Gemini (sem estampar dados do usuário no botão antes)
+  // Disparo do login estilo Gemini (abre modal visível com botão Google oficial + prompt One Tap)
   const dispararLoginGoogle = () => {
     if (typeof window === 'undefined') return
-    const btn = document.querySelector('#google-native-signin-anchor div[role="button"]') as HTMLElement
-    if (btn) {
-      btn.click()
-      return
-    }
+    setLoginModalOpen(true)
     if (window.google?.accounts?.id) {
       inicializarGoogle()
-      window.google.accounts.id.prompt()
+      try {
+        window.google.accounts.id.prompt()
+      } catch {}
     }
   }
 
@@ -367,6 +407,9 @@ export default function HelpUSGeminiApp() {
       setSessionId(id)
       try {
         window.localStorage.setItem('helpus_active_session_id', id)
+        if (typeof window !== 'undefined' && window.location.pathname !== `/c/${id}`) {
+          window.history.replaceState(null, '', `/c/${id}`)
+        }
       } catch {}
 
       // 1. Tenta carregar do cache local imediatamente para exibição instantânea
@@ -412,6 +455,9 @@ export default function HelpUSGeminiApp() {
     setSessionId('')
     try {
       window.localStorage.removeItem('helpus_active_session_id')
+      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+        window.history.replaceState(null, '', '/')
+      }
     } catch {}
     setInput('')
     setSelectedImage(null)
@@ -515,8 +561,15 @@ export default function HelpUSGeminiApp() {
       }
     }
 
-    const currentSessionId = sessionId || `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    if (!sessionId) setSessionId(currentSessionId)
+    const currentSessionId = sessionId || gerarUuidSessao()
+    if (!sessionId) {
+      setSessionId(currentSessionId)
+      try {
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', `/c/${currentSessionId}`)
+        }
+      } catch {}
+    }
 
     // Otimisticamente adiciona conversa à lista de Recentes
     setConversas((prev) => {
@@ -823,9 +876,6 @@ export default function HelpUSGeminiApp() {
         defer
         onLoad={inicializarGoogle}
       />
-
-      {/* Anchor invisível para inicialização técnica do botão Google sem poluir a interface */}
-      <div id="google-native-signin-anchor" className="hidden" />
 
       <div className="flex h-screen w-screen overflow-hidden bg-[#131314] text-[#e3e3e3] font-sans">
         {/* ================= BARRA LATERAL (SIDEBAR GEMINI) ================= */}
@@ -1188,11 +1238,23 @@ export default function HelpUSGeminiApp() {
           <header className="relative z-30 flex h-16 shrink-0 items-center justify-between px-4 sm:px-6">
             <div className="flex items-center gap-3">
               {!sidebarOpen && (
-                <div className="flex items-center gap-2 cursor-pointer" onClick={novaConversa}>
-                  <div className="relative h-7 w-7 overflow-hidden rounded-full ring-1 ring-white/10">
-                    <Image src="/logo-helpus.png" alt="HelpUS Logo" fill className="object-cover" />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(true)}
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-[#c4c7c5] hover:bg-[#282a2c] hover:text-white transition"
+                    title="Expandir menu"
+                  >
+                    <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z" />
+                    </svg>
+                  </button>
+                  <div className="flex items-center gap-2 cursor-pointer" onClick={novaConversa}>
+                    <div className="relative h-7 w-7 overflow-hidden rounded-full ring-1 ring-white/10">
+                      <Image src="/logo-helpus.png" alt="HelpUS Logo" fill className="object-cover" />
+                    </div>
+                    <span className="text-base font-semibold text-white">HelpUS</span>
                   </div>
-                  <span className="text-base font-semibold text-white">HelpUS</span>
                 </div>
               )}
             </div>
@@ -1361,13 +1423,13 @@ export default function HelpUSGeminiApp() {
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                         {/* Seletor de Modelo Pílula (Flash-Lite ▾) estilo Gemini */}
                         <div className="relative">
                           <button
                             type="button"
                             onClick={() => setModelDropdownOpen((prev) => !prev)}
-                            className="flex items-center gap-1.5 rounded-full bg-[#131314] px-3 py-1.5 text-xs font-medium text-[#c4c7c5] hover:bg-[#282a2c] hover:text-white transition"
+                            className="flex items-center gap-1.5 rounded-full bg-[#131314] px-3 py-1.5 text-xs font-medium text-[#c4c7c5] hover:bg-[#282a2c] hover:text-white transition whitespace-nowrap"
                           >
                             <span>{activeModel.name}</span>
                             <span className="text-[10px] text-[#8e918f]">▾</span>
@@ -1408,7 +1470,7 @@ export default function HelpUSGeminiApp() {
                           title="Falar com HelpUS"
                         >
                           <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 02-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
                           </svg>
                         </button>
 
@@ -1778,6 +1840,38 @@ export default function HelpUSGeminiApp() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* ================= MODAL DE LOGIN GOOGLE ================= */}
+      {loginModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setLoginModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-[#2d2e30] bg-[#1e1f20] p-6 shadow-2xl text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 relative h-12 w-12 overflow-hidden rounded-full ring-1 ring-white/10">
+              <Image src="/logo-helpus.png" alt="HelpUS" fill className="object-cover" />
+            </div>
+            <h3 className="text-lg font-semibold text-white">Entrar no HelpUS</h3>
+            <p className="mt-1 text-xs text-[#c4c7c5]">
+              Faça login com sua conta Google para conversar com a IA, salvar histórico e organizar projetos.
+            </p>
+
+            <div className="mt-5 flex min-h-[44px] items-center justify-center">
+              <div id="google-modal-signin-btn" />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setLoginModalOpen(false)}
+              className="mt-5 w-full rounded-full bg-white/5 px-4 py-2 text-xs font-medium text-[#c4c7c5] hover:bg-white/10 transition"
+            >
+              Cancelar
+            </button>
           </div>
         </div>
       )}
