@@ -33,7 +33,28 @@ def _build_user_message_content(prompt: str, image_url: str = None, image_base64
         url = image_base64 if image_base64.startswith("data:") else f"data:image/jpeg;base64,{image_base64}"
         content.append({"type": "image_url", "image_url": {"url": url}})
 
-    return content
+def _build_gemini_parts(prompt: str, image_base64: str = None, image_mime_type: str = None) -> List[Dict]:
+    parts: List[Dict] = [{"text": prompt}]
+    if image_base64:
+        mime = image_mime_type or "image/jpeg"
+        data = image_base64
+        if data.startswith("data:") and ";base64," in data:
+            header, data = data.split(";base64,", 1)
+            mime = header.replace("data:", "").strip() or mime
+        parts.append({"inline_data": {"mime_type": mime, "data": data}})
+    return parts
+
+
+def _resolve_gemini_model(model_override: str = None) -> str:
+    allowed = {
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+    }
+    if model_override and model_override.strip() in allowed:
+        return model_override.strip()
+    return GEMINI_MODEL or "gemini-2.5-flash-lite"
 
 
 class CerebroIA:
@@ -125,6 +146,8 @@ class CerebroIA:
         max_tokens: int = None,
         image_url: str = None,
         image_base64: str = None,
+        model_override: str = None,
+        image_mime_type: str = None,
     ) -> Tuple[str, int, float]:
         inicio = time.time()
         self.last_provider_used = self.provider
@@ -132,6 +155,8 @@ class CerebroIA:
         prompt = self._construir_prompt(pergunta, contexto_busca, historico)
         max_tokens = max_tokens or MODEL_CONFIG["max_tokens"]
         user_content = _build_user_message_content(prompt, image_url, image_base64)
+        gemini_key = (app_config.GEMINI_API_KEY or "").strip()
+        target_gemini_model = _resolve_gemini_model(model_override)
 
         if self.provider in ("openai", "gemini", "openrouter", "deepseek"):
             falhas = []
@@ -162,28 +187,34 @@ class CerebroIA:
                         return texto, tokens, tempo
 
                     if provider == "gemini":
-                        client_gemini = getattr(self, "client", None)
-                        if not GEMINI_API_KEY:
+                        if not gemini_key:
                             raise RuntimeError("GEMINI_API_KEY invalida ou ausente")
-                        if client_gemini is None:
-                            from google import genai
-                            client_gemini = genai.Client(api_key=GEMINI_API_KEY)
-                            self.client = client_gemini
-                        resposta = await asyncio.wait_for(
-                            asyncio.to_thread(
-                                client_gemini.models.generate_content,
-                                model=GEMINI_MODEL,
-                                contents=prompt,
-                            ),
-                            timeout=2.0,
-
-                        )
-
-                        texto = (getattr(resposta, "text", "") or "").strip()
+                        parts = _build_gemini_parts(prompt, image_base64=image_base64, image_mime_type=image_mime_type)
+                        gem_payload = {
+                            "contents": [{"role": "user", "parts": parts}],
+                            "generationConfig": {
+                                "temperature": MODEL_CONFIG["temperature"],
+                                "maxOutputTokens": max_tokens,
+                            },
+                        }
+                        gem_url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_gemini_model}:generateContent?key={gemini_key}"
+                        async with httpx.AsyncClient(timeout=30.0) as client:
+                            resposta = await client.post(gem_url, json=gem_payload)
+                            resposta.raise_for_status()
+                            dados = resposta.json()
+                        cands = dados.get("candidates") or []
+                        texto = ""
+                        if cands:
+                            part_list = (cands[0].get("content") or {}).get("parts") or []
+                            texto = "".join(p.get("text", "") for p in part_list).strip()
+                        if not texto:
+                            raise RuntimeError("Gemini retornou resposta vazia")
+                        tokens = (dados.get("usageMetadata") or {}).get("candidatesTokenCount", 0)
                         self.last_provider_used = "gemini"
-                        self.last_fallback_reason = None
+                        self.nome_modelo = target_gemini_model
+                        self.last_fallback_reason = "_".join(f"{p}_failed" for p in falhas) or None
                         tempo = round(time.time() - inicio, 2)
-                        return texto, 0, tempo
+                        return texto, int(tokens or 0), tempo
 
                     if provider == "openrouter":
                         if not app_config.OPENROUTER_API_KEY:
@@ -240,44 +271,100 @@ class CerebroIA:
         max_tokens: int = None,
         image_url: str = None,
         image_base64: str = None,
+        model_override: str = None,
+        image_mime_type: str = None,
     ):
         prompt = self._construir_prompt(pergunta, contexto_busca, historico)
         max_tokens = max_tokens or MODEL_CONFIG["max_tokens"]
         user_content = _build_user_message_content(prompt, image_url, image_base64)
+        provider_order = app_config.AI_PROVIDER_ORDER or ["gemini", "openai", "openrouter", "deepseek"]
+        gemini_key = (app_config.GEMINI_API_KEY or "").strip()
+        target_gemini_model = _resolve_gemini_model(model_override)
 
-        if app_config.OPENAI_API_KEY:
-            try:
-                payload = dict(
-                    model=app_config.OPENAI_MODEL,
-                    messages=[dict(role="user", content=user_content)],
-                    max_tokens=max_tokens,
-                    temperature=MODEL_CONFIG["temperature"],
-                    stream=True,
-                )
-                headers = dict(Authorization="Bearer " + app_config.OPENAI_API_KEY)
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    async with client.stream("POST", "https://api.openai.com/v1/chat/completions", headers=headers, json=payload) as response:
-                        response.raise_for_status()
-                        async for line in response.aiter_lines():
-                            if not line or not line.startswith("data: "):
-                                continue
-                            data_str = line[6:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk_json = json.loads(data_str)
-                                delta = chunk_json["choices"][0]["delta"].get("content", "")
-                                if delta:
-                                    yield delta
-                            except Exception:
-                                pass
-                return
-            except Exception as e:
-                if DEBUG:
-                    print(f"[WARN] OpenAI streaming error: {e}")
+        for provider in provider_order:
+            if provider == "gemini" and gemini_key:
+                try:
+                    parts = _build_gemini_parts(prompt, image_base64=image_base64, image_mime_type=image_mime_type)
+                    gem_payload = {
+                        "contents": [{"role": "user", "parts": parts}],
+                        "generationConfig": {
+                            "temperature": MODEL_CONFIG["temperature"],
+                            "maxOutputTokens": max_tokens,
+                        },
+                    }
+                    gem_stream_url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_gemini_model}:streamGenerateContent?alt=sse&key={gemini_key}"
+                    yielded = False
+                    async with httpx.AsyncClient(timeout=30.0) as client:
+                        async with client.stream("POST", gem_stream_url, json=gem_payload) as response:
+                            response.raise_for_status()
+                            async for line in response.aiter_lines():
+                                if not line or not line.startswith("data: "):
+                                    continue
+                                data_str = line[6:].strip()
+                                if not data_str or data_str == "[DONE]":
+                                    continue
+                                try:
+                                    chunk_json = json.loads(data_str)
+                                    cands = chunk_json.get("candidates") or []
+                                    if cands:
+                                        part_list = (cands[0].get("content") or {}).get("parts") or []
+                                        delta = "".join(p.get("text", "") for p in part_list)
+                                        if delta:
+                                            yielded = True
+                                            yield delta
+                                except Exception:
+                                    pass
+                    if yielded:
+                        self.last_provider_used = "gemini"
+                        self.nome_modelo = target_gemini_model
+                        self.last_fallback_reason = None
+                        return
+                except Exception as e:
+                    if DEBUG:
+                        print(f"[WARN] Gemini streaming error: {e}")
+
+            if provider == "openai" and app_config.OPENAI_API_KEY:
+                try:
+                    payload = dict(
+                        model=app_config.OPENAI_MODEL,
+                        messages=[dict(role="user", content=user_content)],
+                        max_tokens=max_tokens,
+                        temperature=MODEL_CONFIG["temperature"],
+                        stream=True,
+                    )
+                    headers = dict(Authorization="Bearer " + app_config.OPENAI_API_KEY)
+                    async with httpx.AsyncClient(timeout=15.0) as client:
+                        async with client.stream("POST", "https://api.openai.com/v1/chat/completions", headers=headers, json=payload) as response:
+                            response.raise_for_status()
+                            async for line in response.aiter_lines():
+                                if not line or not line.startswith("data: "):
+                                    continue
+                                data_str = line[6:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    chunk_json = json.loads(data_str)
+                                    delta = chunk_json["choices"][0]["delta"].get("content", "")
+                                    if delta:
+                                        yield delta
+                                except Exception:
+                                    pass
+                    return
+                except Exception as e:
+                    if DEBUG:
+                        print(f"[WARN] OpenAI streaming error: {e}")
 
         # Fallback para resposta completa
-        texto, _, _ = await self.pensar(pergunta, contexto_busca, historico, max_tokens, image_url=image_url, image_base64=image_base64)
+        texto, _, _ = await self.pensar(
+            pergunta,
+            contexto_busca,
+            historico,
+            max_tokens,
+            image_url=image_url,
+            image_base64=image_base64,
+            model_override=model_override,
+            image_mime_type=image_mime_type,
+        )
         yield texto
 
     async def pensar(
@@ -288,6 +375,8 @@ class CerebroIA:
         max_tokens: int = None,
         image_url: str = None,
         image_base64: str = None,
+        model_override: str = None,
+        image_mime_type: str = None,
     ) -> Tuple[str, int, float]:
         if not app_config.HELPUS_MULTI_AI_ENABLED:
             return await self._pensar_legado(
@@ -297,6 +386,8 @@ class CerebroIA:
                 max_tokens,
                 image_url=image_url,
                 image_base64=image_base64,
+                model_override=model_override,
+                image_mime_type=image_mime_type,
             )
 
         inicio = time.time()

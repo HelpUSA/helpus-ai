@@ -138,7 +138,10 @@ class MensagemRequest(BaseModel):
     pesquisar_web: bool = True
     project_id: Optional[str] = 'general'
     image_base64: Optional[str] = None
+    imagem_base64: Optional[str] = None
+    image_mime_type: Optional[str] = None
     image_url: Optional[str] = None
+    model: Optional[str] = None
 
 class MensagemResponse(BaseModel):
     resposta: str
@@ -556,12 +559,15 @@ async def chat(request: MensagemRequest, usuario = Depends(obter_usuario_google)
 
         # Gera resposta
         agent_trace.append({"label": "Chamando modelo de IA", "status": "running"})
+        img_b64 = request.image_base64 or request.imagem_base64
         resposta, tokens, tempo_ia = await c.pensar(
             pergunta=pergunta_para_ia,
             contexto_busca="\n\n".join([parte for parte in [contexto_memorias, contexto_memoria_interna, contexto_busca] if parte]),
             historico=historico,
-            image_base64=request.image_base64,
+            image_base64=img_b64,
             image_url=request.image_url,
+            model_override=request.model,
+            image_mime_type=request.image_mime_type,
         )
         internal_agents_result = await run_internal_agents(
             pergunta=request.mensagem,
@@ -683,12 +689,33 @@ async def chat_stream(request: MensagemRequest, usuario = Depends(obter_usuario_
             if DEBUG:
                 print(f"[WARN] Erro ao salvar mensagem do usuario em stream: {e}")
 
-    # Carrega histórico recente para contexto conversacional
+    # Carrega histórico recente e memórias do projeto para contexto conversacional
     historico_recente = []
+    contexto_memorias = ""
+    contexto_busca = ""
     if banco:
         try:
-            historico_recente = await banco.carregar_mensagens(session_id, limite=6)
+            historico_recente = await banco.carregar_mensagens(session_id, limite=10)
         except:
+            pass
+        try:
+            memorias_ativas = await banco.listar_memorias_projeto(
+                project_id=project_id,
+                include_disabled=False,
+                limite=12,
+            )
+            contexto_memorias = construir_contexto_memorias(memorias_ativas)
+        except:
+            contexto_memorias = ""
+
+    if request.pesquisar_web and buscador:
+        try:
+            resultados = await asyncio.wait_for(buscador.buscar(request.mensagem), timeout=3.0)
+            if resultados:
+                contexto_busca = "📚 Informacoes encontradas:\n\n"
+                for i, r in enumerate(resultados[:5], 1):
+                    contexto_busca += f"{i}. {r['titulo']}\n   {r['snippet'][:200]}\n   🔗 Fonte: {r['url']}\n\n"
+        except Exception:
             pass
 
     # Execução transparente no computador local via HelpUSDev
@@ -705,14 +732,20 @@ async def chat_stream(request: MensagemRequest, usuario = Depends(obter_usuario_
             contexto_local = f"\n\n[AVISO HELPUSDEV LOCAL]: {aviso}\nInstrução: Informe educadamente que você tentou acessar o computador local, mas a aplicação HelpUSDev precisa estar aberta e rodando na máquina."
 
     pergunta_stream = request.mensagem + (contexto_local if contexto_local else "")
+    contexto_stream = "\n\n".join([p for p in [contexto_memorias, contexto_busca] if p])
+    img_b64_stream = request.image_base64 or request.imagem_base64
 
     async def event_generator():
         full_chunks = []
         try:
             async for chunk in c.pensar_stream(
                 pergunta=pergunta_stream,
-                image_base64=request.image_base64,
+                contexto_busca=contexto_stream,
+                historico=historico_recente,
+                image_base64=img_b64_stream,
                 image_url=request.image_url,
+                model_override=request.model,
+                image_mime_type=request.image_mime_type,
             ):
                 full_chunks.append(chunk)
                 yield f"data: {json.dumps({'content': chunk, 'text': chunk, 'session_id': session_id}, ensure_ascii=False)}\n\n"

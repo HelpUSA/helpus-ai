@@ -106,6 +106,7 @@ def detectar_intencao_local(texto: str, historico: list = None) -> Optional[Tupl
         "d:\\", "c:\\", "unidade d", "unidade c", "pasta", "diretorio", "diretório",
         "execute", "executar", "rode", "rodar", "terminal", "powershell", "cmd",
         "leia o arquivo", "ler o arquivo", "veja o arquivo", "ver o arquivo", "conteudo do arquivo", "conteúdo do arquivo",
+        "abra o arquivo", "verifique o arquivo", "analise o log", "ler logs", "status do sistema", "git status",
         "liste", "listar", "listar arquivos", "liste os arquivos", "liste o diretório", "liste o diretorio", "liste a pasta"
     ]
 

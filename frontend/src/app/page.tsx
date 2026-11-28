@@ -106,6 +106,10 @@ export default function HelpUSGeminiApp() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [aboutModalOpen, setAboutModalOpen] = useState(false)
   const [loginModalOpen, setLoginModalOpen] = useState(false)
+  const [memoriesModalOpen, setMemoriesModalOpen] = useState(false)
+  const [projectMemories, setProjectMemories] = useState<Array<{ id: number; title: string; content: string; enabled: boolean }>>([])
+  const [newMemoryTitle, setNewMemoryTitle] = useState('')
+  const [newMemoryContent, setNewMemoryContent] = useState('')
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const params = useParams<{ sessionId?: string }>()
   const routeSessionId = typeof params?.sessionId === 'string' ? params.sessionId : ''
@@ -207,13 +211,25 @@ export default function HelpUSGeminiApp() {
       if (e.key === 'Escape') {
         setAboutModalOpen(false)
         setLoginModalOpen(false)
+        setMemoriesModalOpen(false)
         setIsNovoProjetoOpen(false)
         setModelDropdownOpen(false)
         setAccountMenuOpen(false)
       }
     }
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (!target?.closest('[data-popover-root]')) {
+        setModelDropdownOpen(false)
+        setAccountMenuOpen(false)
+      }
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('mousedown', onMouseDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('mousedown', onMouseDown)
+    }
   }, [])
 
   // Renderiza botão oficial do Google dentro do modal visível quando aberto
@@ -632,7 +648,9 @@ export default function HelpUSGeminiApp() {
           mensagem: textoFinal,
           session_id: currentSessionId,
           pesquisar_web: webSearchEnabled,
+          image_base64: imagemBase64ParaEnvio,
           imagem_base64: imagemBase64ParaEnvio,
+          image_mime_type: attachedFile?.type || undefined,
           model: activeModel.id,
           project_id: selectedProjectId === 'all' ? 'general' : selectedProjectId,
         }),
@@ -703,7 +721,9 @@ export default function HelpUSGeminiApp() {
           mensagem: textoFinal,
           session_id: currentSessionId,
           pesquisar_web: webSearchEnabled,
+          image_base64: imagemBase64ParaEnvio,
           imagem_base64: imagemBase64ParaEnvio,
+          image_mime_type: attachedFile?.type || undefined,
           model: activeModel.id,
           project_id: selectedProjectId === 'all' ? 'general' : selectedProjectId,
         }),
@@ -963,14 +983,38 @@ export default function HelpUSGeminiApp() {
               <div className="mb-2">
                 <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#8e918f]">
                   <span>Projetos</span>
-                  <button
-                    type="button"
-                    onClick={() => setIsNovoProjetoOpen(true)}
-                    className="text-[#7fcfff] hover:underline normal-case text-xs font-medium"
-                    title="Criar novo projeto"
-                  >
-                    + Novo
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {googleToken && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setMemoriesModalOpen(true)
+                          const pid = selectedProjectId === 'all' ? 'general' : selectedProjectId
+                          try {
+                            const res = await fetch(`${apiUrl}/memorias?project_id=${pid}&include_disabled=true`, {
+                              headers: { Authorization: `Bearer ${googleToken}` },
+                            })
+                            if (res.ok) {
+                              const data = await res.json()
+                              setProjectMemories(data.memorias || [])
+                            }
+                          } catch {}
+                        }}
+                        className="text-[#c4c7c5] hover:text-white normal-case text-[11px] font-medium"
+                        title="Base de conhecimento e memórias do projeto"
+                      >
+                        Memórias
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsNovoProjetoOpen(true)}
+                      className="text-[#7fcfff] hover:underline normal-case text-xs font-medium"
+                      title="Criar novo projeto"
+                    >
+                      + Novo
+                    </button>
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-1 px-1 py-1">
                   <button
@@ -1425,7 +1469,7 @@ export default function HelpUSGeminiApp() {
 
                       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                         {/* Seletor de Modelo Pílula (Flash-Lite ▾) estilo Gemini */}
-                        <div className="relative">
+                        <div className="relative" data-popover-root>
                           <button
                             type="button"
                             onClick={() => setModelDropdownOpen((prev) => !prev)}
@@ -1843,6 +1887,134 @@ export default function HelpUSGeminiApp() {
           </div>
         </div>
       )}
+      {/* ================= MODAL DE MEMÓRIAS / CONHECIMENTO DO PROJETO ================= */}
+      {memoriesModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setMemoriesModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl border border-[#2d2e30] bg-[#1e1f20] p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/5 pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-white">Base de Conhecimento do Projeto</h3>
+                <p className="text-xs text-[#8e918f]">
+                  Instruções e fatos persistentes injetados nas conversas do projeto selecionado
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMemoriesModalOpen(false)}
+                className="text-[#8e918f] hover:text-white transition text-lg"
+              >
+                ×
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                if (!newMemoryTitle.trim() || !newMemoryContent.trim() || !googleToken) return
+                const pid = selectedProjectId === 'all' ? 'general' : selectedProjectId
+                try {
+                  const res = await fetch(`${apiUrl}/memorias`, {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${googleToken}`,
+                    },
+                    body: JSON.stringify({
+                      project_id: pid,
+                      title: newMemoryTitle.trim(),
+                      content: newMemoryContent.trim(),
+                    }),
+                  })
+                  if (res.ok) {
+                    const data = await res.json()
+                    if (data.memoria) {
+                      setProjectMemories((prev) => [data.memoria, ...prev])
+                    }
+                    setNewMemoryTitle('')
+                    setNewMemoryContent('')
+                  }
+                } catch {}
+              }}
+              className="mt-4 space-y-2.5"
+            >
+              <input
+                type="text"
+                placeholder="Título da instrução / regra (ex: Padrão de resposta técnica)"
+                value={newMemoryTitle}
+                onChange={(e) => setNewMemoryTitle(e.target.value)}
+                className="w-full rounded-xl border border-[#2d2e30] bg-[#131314] px-3 py-2 text-xs text-white placeholder-[#8e918f] outline-none focus:border-[#7fcfff]"
+              />
+              <textarea
+                rows={2}
+                placeholder="Conteúdo ou contexto que a IA deve sempre considerar neste projeto..."
+                value={newMemoryContent}
+                onChange={(e) => setNewMemoryContent(e.target.value)}
+                className="w-full resize-none rounded-xl border border-[#2d2e30] bg-[#131314] px-3 py-2 text-xs text-white placeholder-[#8e918f] outline-none focus:border-[#7fcfff]"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={!newMemoryTitle.trim() || !newMemoryContent.trim()}
+                  className="rounded-full bg-[#1a73e8] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#1558b0] disabled:opacity-40"
+                >
+                  Adicionar Memória
+                </button>
+              </div>
+            </form>
+
+            <div className="mt-4 max-h-56 overflow-y-auto space-y-2 pr-1">
+              {projectMemories.length === 0 ? (
+                <div className="rounded-xl bg-[#131314] p-3 text-center text-xs text-[#8e918f]">
+                  Nenhuma memória cadastrada para este projeto ainda.
+                </div>
+              ) : (
+                projectMemories.map((mem) => (
+                  <div key={mem.id} className="rounded-xl border border-white/5 bg-[#131314] p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-white">{mem.title}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!googleToken) return
+                          const pid = selectedProjectId === 'all' ? 'general' : selectedProjectId
+                          try {
+                            const res = await fetch(`${apiUrl}/memorias/${mem.id}`, {
+                              method: 'PATCH',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${googleToken}`,
+                              },
+                              body: JSON.stringify({ project_id: pid, enabled: !mem.enabled }),
+                            })
+                            if (res.ok) {
+                              setProjectMemories((prev) =>
+                                prev.map((m) => (m.id === mem.id ? { ...m, enabled: !mem.enabled } : m))
+                              )
+                            }
+                          } catch {}
+                        }}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          mem.enabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/5 text-[#8e918f]'
+                        }`}
+                      >
+                        {mem.enabled ? 'Ativa' : 'Pausada'}
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[#c4c7c5] whitespace-pre-wrap">{mem.content}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= MODAL DE LOGIN GOOGLE ================= */}
       {loginModalOpen && (
         <div
